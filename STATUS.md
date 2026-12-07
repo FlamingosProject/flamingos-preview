@@ -8,13 +8,35 @@ snapshots.
 
 ## Active chapter: 27-syscall-errors
 
-Chapter 27 is committed as `c6647af3` on the new local
-`27-syscall-errors` branch in `work/`, based on the committed
-Chapter 26 tip `d31cdc54`. The Chapter 26 branch and detached
-display snapshot remain unchanged. The Chapter 27 display
-submodule pins the new commit; its upstream is configured
-for future publication. Publish Chapter 26 and Chapter 27
-before publishing `main`. Nothing was pushed.
+Chapter 27 is squashed into the single commit `9feeb396` on
+`27-syscall-errors` in `work/`, directly based on Chapter 26
+at `d31cdc54`. Its tree is identical to the previous local
+tip `79659664`. The display submodule on `main` pins the new
+commit. The recorded remote Chapter 27 tip is `c6647af3`;
+publish the rewritten branch with a force-with-lease before
+publishing the fast-forward update to `main`. The original
+local tips are preserved under the local refs
+`archive/2026-12-07-pre-chapter27-squash/*`.
+
+The chapter includes kernel-owned process
+identity: the sole process is named `init` with ID 1. Each
+nonempty console syscall prefixes its validated message with
+uptime (matching kernel log format) and `init(1): `; init
+supplies only `LED on\n` or `LED off\n`.
+Identity is retained across blocking and resumption. Empty
+or invalid messages still produce no output. After scheduler
+installation, timestamped kernel logs acquire `kernel: `;
+if init cannot launch, the prefix is enabled before idle.
+Earlier boot diagnostics and raw backtrace output are
+unchanged. The full Pi 3
+QEMU suite, both BSP Clippy and builds, libmingo host test,
+init Clippy, formatting and diff checks passed. QEMU emitted
+the expected timestamps and on/off prefixes before and after
+suspension, and kernel prefixes including an idle timer
+callback. The debug-enabled fixture also passed.
+No new unsafe code was introduced. The simplified kernel
+prefix passed focused normal and debug QEMU tests; both
+release images were rebuilt with the one-second delay.
 
 The user approved the new unsafe syscall/memory-read boundary.
 The shared `libmingo` crate replaces `flamingos-syscall`.
@@ -25,7 +47,7 @@ UTF-8 data address and byte length. It checks the complete
 range and active process mappings, copies bytes without
 borrowing a live stack, checks UTF-8, then writes through
 the terminal console. Init now logs each successful LED
-transition before delaying 250 ms.
+transition before delaying one second (two-second period).
 
 Validation passed: full Pi 3 QEMU boot and six integration
 tests, host tests, both BSP Clippy and release builds,
@@ -40,7 +62,8 @@ The updated Pi 3/Zero 2 W upload is `work/kernel.elf`;
 Pi 4 is `work/target/chapter27-rpi4/kernel.elf`. Standalone
 firmware images are alongside those files. Both embed the
 new init and were rebuilt from the committed revision.
-Validation logs are in `work/target/chapter27-*`.
+Validation logs are in `work/target/chapter27-kernel-prefix-*`
+and the earlier `chapter27-*` logs.
 The previous handoff below records Chapter 26 history.
 
 ## Repository layout and local state at Chapter 26
