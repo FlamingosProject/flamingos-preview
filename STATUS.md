@@ -6,7 +6,44 @@ active chapter, validation evidence, or next task changes. Do not
 copy it into each chapter branch: chapter READMEs document their
 snapshots.
 
-## Repository layout and local state
+## Active chapter: 27-syscall-errors
+
+Chapter 27 is committed as `c6647af3` on the new local
+`27-syscall-errors` branch in `work/`, based on the committed
+Chapter 26 tip `d31cdc54`. The Chapter 26 branch and detached
+display snapshot remain unchanged. The Chapter 27 display
+submodule pins the new commit; its upstream is configured
+for future publication. Publish Chapter 26 and Chapter 27
+before publishing `main`. Nothing was pushed.
+
+The user approved the new unsafe syscall/memory-read boundary.
+The shared `libmingo` crate replaces `flamingos-syscall`.
+Fallible calls return 0/1 in x0, success values or an
+`ErrorInfo` discriminant in x1, and payload in x2 onward.
+Delay retains its infallible x0 return. SVC #3 accepts a
+UTF-8 data address and byte length. It checks the complete
+range and active process mappings, copies bytes without
+borrowing a live stack, checks UTF-8, then writes through
+the terminal console. Init now logs each successful LED
+transition before delaying 250 ms.
+
+Validation passed: full Pi 3 QEMU boot and six integration
+tests, host tests, both BSP Clippy and release builds,
+init Clippy for both BSPs, test-kernel Clippy, formatting,
+and diff checks. The process fixture emitted stack text and
+cross-page UTF-8, and verified invalid-address payloads and
+no output on invalid input. The embedded init ELF for each
+BSP contains SVC #1, #2, and #3 and prepares two aligned
+pages. Physical acceptance of normal init remains pending.
+
+The updated Pi 3/Zero 2 W upload is `work/kernel.elf`;
+Pi 4 is `work/target/chapter27-rpi4/kernel.elf`. Standalone
+firmware images are alongside those files. Both embed the
+new init and were rebuilt from the committed revision.
+Validation logs are in `work/target/chapter27-*`.
+The previous handoff below records Chapter 26 history.
+
+## Repository layout and local state at Chapter 26
 
 - The root is the `main` display worktree. Numbered directories
   are detached submodules pinned to chapter branches.
@@ -34,6 +71,201 @@ snapshots.
   `.git/elf-backport/`; see `HISTORY-MAP.md`.
 - Stash `06bc7024` remains an already-applied recovery copy;
   do not apply it again.
+
+## Model handoff: Chapter 26 history
+
+The latest user request is to write this handoff before changing
+models. Chapter 26 implementation and the requested removal of
+old timer-demo logging are complete and committed. There is no
+new implementation task awaiting execution. Hardware acceptance
+of suspension is the next verification opportunity; wait for
+the user's direction before starting another chapter or feature.
+
+The local commits are:
+
+- `d31cdc54d88fa1c9fb7618447af77202c25544fe` on
+  `26-suspension`: delay syscall, scheduler, timer fixes, init
+  changes, tests, documentation, and timer-demo removal.
+- `0d09b22d` on `main`: Chapter 26 submodule pin, project
+  README, and status handoff. Its parent is `147a3511`.
+
+At handoff, `main` is ahead of its recorded origin by one
+commit. `origin/26-suspension` is absent from local remote
+tracking refs; the local chapter already has its future
+upstream configured. Nothing was pushed or fetched during this
+handoff. The user normally pushes. The additional handoff text
+in this file is intentionally uncommitted: writing a handoff
+does not authorize another commit. Leave the existing untracked
+`work/ELF-RESEARCH.md` alone.
+
+### Accepted delay contract and arithmetic
+
+Keep the SVC immediate ABI, not an x8 syscall number. Number 1
+remains LED control; number 2 is:
+
+```rust
+pub fn delay(nanoseconds: u64) -> u64;
+```
+
+The result is excess elapsed whole nanoseconds beyond the
+request. The user first considered total elapsed time, then
+changed to excess to avoid adding a huge request to the result.
+Zero returns zero immediately. Positive requests must not
+return early. Do not introduce signed error returns, arbitrary
+duration rejection, or an overflowing absolute ns deadline.
+
+The agreed conversion, after discussing several alternatives,
+is exact upward rounding with a bounded multiplication:
+
+```rust
+let ns = remaining_ns.min(u64::MAX / frequency);
+let ticks = (ns * frequency)
+    .div_ceil(1_000_000_000)
+    .min(max_timer_ticks);
+```
+
+Subtract measured elapsed time after each interval and rearm
+if needed. Do not return to the earlier proposal that divides
+by a rounded-down integer tick duration; it adds systematic
+oversleep. `u128` is unnecessary for this runtime conversion.
+The elapsed-time conversion carries fractional remainders to
+avoid accumulating rounding error; host tests use `u128` only
+as an independent arithmetic oracle. Excess is sampled shortly
+before restoration, so final return overhead is not measured.
+
+### Context and ownership boundaries
+
+Read these files when changing suspension:
+
+- `work/kernel/src/scheduler.rs`: one process, owning running,
+  blocked, and ready slots; boot-core access checks, IRQ
+  masking, reentry guard, 64 KiB idle stack, elapsed accounting.
+- `work/kernel/src/_arch/aarch64/exception.rs` and
+  `exception.s`: 272-byte, 16-byte-aligned saved frame and
+  exception handlers returning the selected frame pointer.
+  Assembly changes SP only after the Rust handler returns.
+- `work/kernel/src/process.rs`: copy initial CPU context before
+  moving the active owner into the scheduler. Install leaves
+  IRQs masked through launch. The guard remains core-bound.
+- `work/kernel/src/time.rs`, `_arch/aarch64/time.rs`, and
+  `time/arithmetic.rs`: earliest ordinary/process deadline,
+  ceiling-rounded compare, early/stale IRQ rearming, bounded
+  intervals, and measured time conversion.
+- `work/kernel/src/syscall.rs` and
+  `work/libraries/syscall/src/lib.rs`: unsigned delay result
+  alongside the existing signed LED statuses.
+- `work/kernel/tests/06_process_suspension.rs`: real low-stack
+  SVC execution and restoration, not the old callback ABI.
+
+Retain raw ownership of idle's allocation; do not create a
+Box/slice borrow covering an executing stack. Park only raw
+frame tokens, and let Rust borrows and locks end before the
+assembly stack switch. Timer notification only marks expiry;
+selection happens after IRQ dispatch, controller completion,
+and driver locks have finished. Other cores remain parked.
+This chapter admits one process and does not implement EL0,
+preemption, multiple active address spaces, exit, or reclamation.
+
+The user explicitly approved the Chapter 26 unsafe scope:
+core-local scheduler ownership, frame/idle-stack switching,
+and the context-restoration fixture. Preserve Safety and Need
+documentation. That approval is not a blanket approval for
+unrelated future unsafe code. Global rules are in
+`/home/bart/AGENTS.md`; show brief progress reports, never push
+without permission, and never commit without an explicit request.
+
+### Latest explanation: counter reads versus timer IRQs
+
+The user asked why Chapter 25's timer-based init delay did not
+also allow the old callbacks to log. Its delay was a spin loop
+reading `CNTPCT_EL0`, using `CNTFRQ_EL0` to calculate a quarter
+second. Counter reads work with IRQs masked.
+
+Boot initially unmasked IRQs, registered the demo callbacks,
+then launched init with saved status `0x3c5` (IRQs masked).
+Init never unmasked them. The comparator could assert a pending
+IRQ, but its handler and logging callbacks could not execute.
+LED SVCs still worked because synchronous exceptions are not
+blocked by the IRQ mask; SVC return restored that mask.
+Callbacks could run during a sufficiently long pre-launch
+window or if init failed to launch, but normally the first
+one-second deadline was reached only after launch.
+
+Chapter 26 still runs init IRQ-masked. Blocking instead restores
+kernel idle with status `0x345`, enabling IRQs there. That is
+why the inherited callbacks became visible again. The user
+requested cleanup; their Chapter 19 registrations were removed
+from Chapter 26's `kernel_main`, including unused imports.
+Earlier chapter snapshots retain their teaching demos.
+
+### Validation and artifacts
+
+All implementation checks passed before the chapter commit:
+
+```sh
+cd work
+make test BSP=rpi3
+make clippy BSP=rpi3
+make clippy BSP=rpi4
+cargo test -p kernel-image -p program-image \
+    -p boot-image -p flamingos-syscall -p xtask --all-features
+rustc --edition=2024 --test kernel/src/time/arithmetic.rs \
+    -o target/chapter26-time-arithmetic
+target/chapter26-time-arithmetic
+```
+
+Init Clippy passed from `work/init/` with both BSP features:
+
+```sh
+cargo clippy --locked --release --features bsp_rpi3 -- -D warnings
+cargo clippy --locked --release --features bsp_rpi4 -- -D warnings
+```
+
+Additional test-kernel Clippy passed using:
+
+```sh
+RUSTFLAGS='-D missing_docs' cargo clippy --locked -p mingo \
+    --target aarch64-unknown-none-softfloat \
+    --features bsp_rpi3,test_build --tests -- \
+    -D warnings -A clippy::large_enum_variant
+```
+
+The allowance is for the pre-existing RAM-backed LED test enum.
+Putting `-D missing_docs` after `--` also checks the existing
+undocumented build script and fails; use target RUSTFLAGS as
+shown. Do not start unrelated lint cleanup to address either.
+
+After demo removal, `make test_boot BSP=rpi3` and the normal
+build passed again. Both BSP images were rebuilt from the
+committed revision; the default artifacts are Pi 3:
+
+```sh
+cargo xtask build rpi4 --out-dir target/chapter26-rpi4
+cargo xtask build rpi3
+```
+
+Upload `work/kernel.elf` through the existing ELF-aware receiver.
+`work/kernel8.img` is the standalone firmware image, not the
+serial receiver. Pi 4 counterparts are under
+`work/target/chapter26-rpi4/`. Embedded sparse exFAT remains the
+default and contains the updated init; no separate SD-card
+init copy is needed. SCIP and its protocol are unchanged.
+
+Logs and context/timer research notes are under
+`work/target/chapter26-*`. These ignored local files are useful
+evidence, not tracked deliverables. The complete QEMU suite
+includes boot plus six integration kernels. The new fixture
+checks all preserved GPRs, NZCV, DAIF, TTBR0, stack contents,
+tiny/zero requests, excess bounds, forced multiple intervals,
+idle-stack callbacks, callbacks scheduling callbacks, and
+early IRQ rearming. It does not run the filesystem's normal
+init ELF; the explicitly disabled legacy fixture remains
+disabled. Do not claim physical acceptance of Chapter 26 yet.
+
+General Make removal, `cargo xtask test`, and rolling those
+changes through earlier chapters remain deferred in
+`BACKPORTS.md`. The earlier ELF-loading backport is complete;
+do not restart it or rewrite chapter history without a request.
 
 ## Chapter 26 process suspension
 

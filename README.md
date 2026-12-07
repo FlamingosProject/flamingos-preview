@@ -21,9 +21,9 @@ the low-level mechanics visible. Each numbered directory is a Git
 submodule pinned to its chapter branch. Chapters 01–21 form a
 curated chain with exactly one commit per chapter. Chapters beyond
 21 may have multiple commits as new work develops; they can be
-squashed later. Chapters 22–26 extend the chain with storage,
+squashed later. Chapters 22–27 extend the chain with storage,
 executable loading, privileged init execution, EL1 LED syscalls,
-and cooperative process suspension.
+cooperative process suspension, and structured syscall errors.
 
 Clone the complete display tree with:
 
@@ -81,6 +81,11 @@ excess elapsed nanoseconds. Init blocks while the kernel idles
 on a separate IRQ-enabled stack; timer expiry resumes its saved
 context. EL0 isolation and preemptive scheduling remain future
 work.
+
+Chapter 27 introduces the safe `libmingo` syscall interface
+and register-based `ErrorInfo` returns for fallible syscalls.
+The new console syscall accepts a UTF-8 address and byte
+length; init logs every on and off LED transition.
 
 ## License
 

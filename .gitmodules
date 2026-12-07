@@ -102,3 +102,7 @@
 	path = 26-suspension
 	url = https://github.com/FlamingosProject/flamingos-preview.git
 	branch = 26-suspension
+[submodule "27-syscall-errors"]
+	path = 27-syscall-errors
+	url = https://github.com/FlamingosProject/flamingos-preview.git
+	branch = 27-syscall-errors
