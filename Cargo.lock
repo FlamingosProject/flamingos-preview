@@ -37,10 +37,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "784a4df722dc6267a04af36895398f59d21d07dce47232adf31ec0ff2fa45e67"
 
 [[package]]
-name = "flamingos-syscall"
-version = "0.1.0"
-
-[[package]]
 name = "gimli"
 version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -53,6 +49,10 @@ version = "1.0.0"
 [[package]]
 name = "kernel_test_runner"
 version = "1.0.0"
+
+[[package]]
+name = "libmingo"
+version = "0.1.0"
 
 [[package]]
 name = "linked_list_allocator"
@@ -68,8 +68,8 @@ dependencies = [
  "boot-image",
  "exfat-embedded",
  "fdt",
- "flamingos-syscall",
  "kernel-image",
+ "libmingo",
  "linked_list_allocator",
  "program-image",
  "qemu-exit",

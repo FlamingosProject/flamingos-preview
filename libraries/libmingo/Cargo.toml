@@ -1,8 +1,10 @@
 [package]
-name = "flamingos-syscall"
+name = "libmingo"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+test-abi = []
+
 [lib]
-test = false
 bench = false

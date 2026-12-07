@@ -147,6 +147,7 @@ unsafe fn kernel_init() -> ! {
             // Need: prove IRQ callbacks execute on idle's high stack while blocked.
             unsafe { asm!("mov {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags)) };
             assert!(sp >= 0xffff_ffff_c000_0000);
+            info!("Idle timer callback");
             CALLBACKS.fetch_add(1, Ordering::Relaxed);
             time::time_manager().set_timeout_once(
                 Duration::from_millis(1),
@@ -156,6 +157,12 @@ unsafe fn kernel_init() -> ! {
             );
         }),
     );
+    let before = libkernel::console::console().bytes_written();
+    info!("Boot log before process handoff");
+    assert_eq!(
+        libkernel::console::console().bytes_written() - before,
+        "[    0.000000] Boot log before process handoff\r\n".len()
+    );
     // Safety: the fixture is trusted nonreturning code, all required drivers
     // are initialized, and other cores remain parked throughout the test.
     // Need: use the real low stack and scheduled process ownership path.
@@ -163,12 +170,13 @@ unsafe fn kernel_init() -> ! {
 }
 
 fn process_fixture() -> ! {
+    test_console_syscall();
     let timer = time::time_manager();
     let masks = DAIF.get();
     let root = TTBR0_EL1.get();
     let expirations = timer.test_process_expirations();
     let canary = core::hint::black_box([0x0123_4567_89ab_cdef_u64; 32]);
-    assert_eq!(flamingos_syscall::delay(0), 0);
+    assert_eq!(libmingo::delay(0), 0);
     assert_eq!(DAIF.get(), masks);
 
     for requested in [1, 17, 1_000_000, 20_000_000, 1_000_000, 1] {
@@ -196,6 +204,101 @@ fn process_fixture() -> ! {
     assert_eq!(CALLBACKS.load(Ordering::Relaxed), 2);
     assert!(timer.test_process_expirations() - expirations >= 10);
     timer.test_set_process_tick_limit(u64::MAX);
+    let text = core::hint::black_box(*b"LED off\n");
+    let before = libkernel::console::console().bytes_written();
+    assert_eq!(
+        libmingo::console_write(core::str::from_utf8(&text).unwrap()),
+        Ok(())
+    );
+    assert_user_output_len(before, "[    0.000000] init(1): ".len() + text.len() + 1);
     info!("Process suspension and timer callback checks passed");
     cpu::qemu_exit_success()
+}
+
+/// Run the real console syscall from the managed process stack.
+fn test_console_syscall() {
+    use libkernel::{console::console, process::ADDRESS_END};
+    use libmingo::{ErrorInfo, FAILURE, SUCCESS, SYS_CONSOLE_WRITE, console_write, test_call};
+
+    let masks = DAIF.get();
+    let before = console().bytes_written();
+    // Materialize text on the process stack rather than in high kernel rodata.
+    let text = core::hint::black_box(*b"LED on\n");
+    let prefix_len = "[    0.000000] init(1): ".len();
+    assert_eq!(console_write(core::str::from_utf8(&text).unwrap()), Ok(()));
+    assert_user_output_len(before, prefix_len + text.len() + 1);
+    let before = console().bytes_written();
+
+    // A UTF-8 character spans two mapped pages in the fixture image.
+    let boundary = 0x22_0000;
+    assert_eq!(
+        test_call::<SYS_CONSOLE_WRITE>(boundary - 1, 3),
+        [SUCCESS, 0, 0]
+    );
+    assert_user_output_len(before, prefix_len + 4);
+
+    let before = console().bytes_written();
+    assert_eq!(console_write(""), Ok(()));
+    assert_eq!(test_call::<SYS_CONSOLE_WRITE>(u64::MAX, 0), [SUCCESS, 0, 0]);
+    for (address, length, expected) in [
+        (0, 1, ErrorInfo::InvalidAddress(0)),
+        (0x22_ffff, 2, ErrorInfo::InvalidAddress(0x23_0000)),
+        (ADDRESS_END, 1, ErrorInfo::InvalidAddress(ADDRESS_END)),
+        (u64::MAX, 2, ErrorInfo::InvalidAddress(u64::MAX)),
+        (
+            text.as_ptr() as u64,
+            u64::MAX,
+            ErrorInfo::InvalidAddress(text.as_ptr() as u64),
+        ),
+    ] {
+        let [code, data] = expected.registers();
+        assert_eq!(
+            test_call::<SYS_CONSOLE_WRITE>(address, length),
+            [FAILURE, code, data]
+        );
+    }
+    assert_eq!(console().bytes_written(), before);
+    let invalid = core::hint::black_box([0xff_u8]);
+    assert_eq!(
+        test_call::<SYS_CONSOLE_WRITE>(invalid.as_ptr() as u64, 1),
+        [FAILURE, 5, 0]
+    );
+    // Debug allocator records are permitted, but the normal console must
+    // not emit a prefix or any of the invalid UTF-8 message.
+    if !cfg!(feature = "debug_prints") {
+        assert_eq!(console().bytes_written(), before);
+    }
+    assert_eq!(DAIF.get(), masks);
+    let before = console().bytes_written();
+    info!("Console syscall checks passed");
+    assert_eq!(
+        console().bytes_written() - before,
+        "[    0.000000] kernel: Console syscall checks passed\r\n".len()
+    );
+    let before = console().bytes_written();
+    libkernel::warn!("Process logging test warning");
+    assert_eq!(
+        console().bytes_written() - before,
+        "[W   0.000000] kernel: Process logging test warning\r\n".len()
+    );
+    let before = console().bytes_written();
+    libkernel::debug!("Process logging test debug");
+    assert_eq!(
+        console().bytes_written() - before,
+        if cfg!(feature = "debug_prints") {
+            "[D   0.000000] kernel: Process logging test debug\r\n".len()
+        } else {
+            0
+        }
+    );
+}
+
+/// Debug builds also log allocation and free of the syscall's copy buffer.
+fn assert_user_output_len(before: usize, expected: usize) {
+    let written = libkernel::console::console().bytes_written() - before;
+    if cfg!(feature = "debug_prints") {
+        assert!(written >= expected);
+    } else {
+        assert_eq!(written, expected);
+    }
 }

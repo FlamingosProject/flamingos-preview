@@ -1,13 +1,12 @@
-# Tutorial 26 - Process suspension
+# Tutorial 27 - Syscall errors
 
-This chapter adds `delay(nanoseconds: u64) -> u64` to Chapter
-25's scalar syscall ABI. Init blocks in a process table while
-the kernel idles on a separate stack. The architectural timer
-wakes it, and exception return resumes execution after SVC.
-The result reports excess whole nanoseconds beyond the request.
-Both kernel and init still run at EL1h. Scheduling is cooperative
-on the boot core; EL0 isolation and preemption remain deferred.
-The inherited process setup is described in the four steps below.
+This chapter introduces `libmingo`, a safe Rust syscall
+interface, and a register-based error convention. Init logs
+every activity LED transition through the new console syscall.
+Chapter 26's cooperative suspension remains unchanged: the
+kernel idles on a separate stack until the timer wakes init.
+Both kernel and init still run at EL1h on the boot core; EL0
+isolation and preemption remain deferred.
 
 ## Step 1: process memory
 
@@ -125,7 +124,7 @@ CPU context remains metadata until the explicit Step 4 launch.
 
 `ActiveProcess::run` enters init with all general registers zero,
 including LR. No GPIO addresses, wiring, or kernel callbacks are
-passed. Init uses the shared `flamingos-syscall` library to request
+passed. Init uses the shared `libmingo` library to request
 LED state changes from the kernel.
 
 Before entering copied code, the kernel cleans its backing via
@@ -151,15 +150,22 @@ its validated mapped alias. Runtime LED access is serialized with
 IRQs masked on the sole active core. The helper is available
 without enabling `boot_trace`; init no longer includes it.
 
-The scalar syscall ABI encodes its number in SVC's 16-bit immediate,
-with one argument in x0 and an operation-specific result in x0. Other
-general registers and saved processor status are restored by the
-existing exception return path. `SYS_SET_LED` is number 1 and
-accepts exactly 0 (off) or 1 (on). Results are 0 on success, -22
-for an invalid argument, -19 when no supported LED is initialized,
-and -38 for an unknown syscall number. The shared wrapper uses
-`call::<NUMBER>(argument)`, with a `u16` const-generic number;
-`set_led(on)` issues `svc #1` through `call::<SYS_SET_LED>`.
+The syscall number is encoded in SVC's 16-bit immediate.
+Arguments use x0, x1, and subsequent registers as needed.
+Fallible calls return 0 in x0 on success, or 1 on failure.
+Success results start in x1; failure returns an `ErrorInfo`
+discriminant in x1 and associated data starting in x2.
+Currently fallible calls return unit on success.
+
+| SVC | Operation | Arguments | Rust result |
+|---|---|---|---|
+| 1 | Set LED | x0 = 0 or 1 | `Result<(), ErrorInfo>` |
+| 2 | Delay | x0 = nanoseconds | `u64` |
+| 3 | Console write | x0 = address, x1 = byte length | `Result<(), ErrorInfo>` |
+
+Delay is infallible and returns excess nanoseconds directly in
+x0. Fallible calls currently modify x0–x2; other registers and
+saved processor status are preserved.
 
 The current-EL synchronous handler recognizes AArch64 SVC and
 dispatches the saved registers, then returns with `ERET`. The
@@ -185,8 +191,10 @@ family assumes Zero 2 W wiring, not Pi 3's virtual ACT GPIO.
 Before loading the ELF, the kernel drives ACT on, off, then on
 for one second each, logging `Kernel debug ACT`. The final on
 state remains until init takes over. Init makes one LED syscall
-for each transition and blocks through `delay(250_000_000)` for
-250 ms on and 250 ms off.
+for each transition, logs `LED on` or `LED off` through the
+console syscall with a kernel-supplied timestamp and identity,
+and blocks through `delay(1_000_000_000)` for one second on
+and one second off (a two-second blink period).
 Firmware board identity selects the verified wiring:
 
 | Board | Activity LED | LED on |
@@ -210,8 +218,8 @@ Chapter 24's direct-init ACT blink was confirmed on Pi 3 Model
 A+. Hardware acceptance of this chapter's syscall path is pending.
 Pi 3 Model B uses firmware-managed virtual GPIO;
 it does not share Zero 2's direct GPIO29 wiring. Unsupported or
-unrecognized boards return -19 from the LED syscall. Init still
-launches; its current panic handler spins if an LED request fails.
+unrecognized boards return `ErrorInfo::NoDevice`. Init still
+launches; its panic handler spins if a syscall fails.
 
 The callback-based QEMU init execution fixture is temporarily
 disabled. Its legacy source is excluded with `#[cfg(any())]` until
@@ -226,7 +234,7 @@ requests. Kernel-owned register-shaped RAM checks on/off writes,
 active-low/high wiring,
 both GPIO banks, and preservation of neighboring register fields.
 Invalid arguments and unknown numbers must return errors without
-writes; an unavailable LED must return -19. These tests do not
+writes; an unavailable LED must return `NoDevice`. These tests do not
 execute the loaded init ELF. Hardware verification of the new
 syscall-driven blink remains separate.
 
@@ -294,6 +302,79 @@ timer intervals, and excess reporting. It verifies callback
 execution on the high idle stack, callbacks adding callbacks,
 and rearming after a simulated early timer IRQ. This fixture
 does not restore the disabled legacy init callback ABI.
+
+## Step 6: syscall errors and console output
+
+The `no_std` library in `libraries/libmingo` owns the client
+SVC assembly and converts register results into Rust values:
+
+```rust
+pub fn set_led(on: bool) -> Result<(), ErrorInfo>;
+pub fn delay(nanoseconds: u64) -> u64;
+pub fn console_write(text: &str) -> Result<(), ErrorInfo>;
+```
+
+The shared error enum has explicit, stable discriminants.
+Encoding and decoding use matches, not Rust's enum layout.
+An unexpected return status or discriminant is an ABI mismatch
+and causes the client to panic.
+
+| Code (x1) | Error | Extra data (x2) |
+|---|---|---|
+| 1 | `InvalidArgument` | — |
+| 2 | `NoDevice` | — |
+| 3 | `NotImplemented` | — |
+| 4 | `InvalidAddress(u64)` | Invalid address |
+| 5 | `InvalidUtf8` | — |
+| 6 | `OutOfMemory` | — |
+
+Console write passes the data address and byte length, not a
+pointer to a Rust fat pointer. Empty strings are no-ops.
+For nonempty strings the kernel checks the full lower-address
+range for overflow and validates every page's translation
+against the running process's owned tables. It copies machine
+bytes into a fallibly allocated buffer without borrowing the
+live process stack, then checks UTF-8 before any output.
+Invalid input never produces partial output.
+
+The caller supplies only the message. After validation the
+kernel prefixes each nonempty call with an uptime timestamp
+and `{name}({id}): `. The timestamp uses the same seconds and
+microseconds format as kernel info logs. The sole process
+is currently assigned the name `init` and ID 1 during
+preparation. The scheduler retains this identity across
+suspension and wakeup. For example, `console_write("LED on\n")`
+might print:
+
+```text
+[    8.123456] init(1): LED on
+```
+
+The terminal line discipline maps bare LF to CRLF; the
+syscall does not append a newline.
+
+Boot diagnostics retain their existing format. Immediately
+before entering the first process (after scheduler setup),
+kernel log records switch to a `kernel: ` prefix, as in
+`[    8.123456] kernel: message`. If init cannot launch,
+the same switch occurs before the kernel waits indefinitely.
+Info, warning, debug and panic headers use this convention;
+raw print and backtrace continuations remain unchanged.
+
+The scheduler retains the process and masks IRQs through the
+copy; the console writes after that scheduler access ends.
+This is a synchronous trusted-EL1 operation, not a privilege
+boundary. A future EL0 implementation will require a separately
+reviewed user-access and fault-recovery policy.
+
+The managed-process QEMU fixture exercises console output
+from the low stack, UTF-8 spanning two pages, empty strings,
+unmapped and overflowing ranges, and invalid UTF-8. It checks
+the data-carrying errors, timestamp and process prefix before
+and after suspension, and absence of partial console writes.
+It also exercises kernel logs before process entry and during
+runtime, including an idle timer callback. The older LED
+fixture checks the new status and error registers.
 
 ## Embedded development filesystem
 
@@ -529,14 +610,14 @@ make chainboot BSP=rpiz2 EMBEDDED_FS=0
 ```
 
 Boot prints the executable's entry address and loaded segments.
-The current release build reports entry `0x210260` and two segments;
-addresses and sizes can change with the compiler and build options.
+Addresses and sizes can change with the compiler and build options.
 Host inspection also reports the prepared image page count,
 currently two. Kernel process preparation additionally reserves
 the stack/guard range and allocates four stack pages.
 On a supported board, boot reports `Launching init` and the
-activity LED should blink. IRQ-driven kernel console input stops
-after launch because the initial process masks interrupts.
+activity LED should blink and init should log each transition.
+IRQ-driven kernel console input can run while init is blocked
+on the timer and the kernel is idle.
 The Pi 3 and Pi 4 build selectors remain available.
 
 For a separate fixture exercising writable data and BSS zeroing:
@@ -574,7 +655,8 @@ Sparse-image tests cover deterministic generation, exFAT mounting,
 file contents, read-only enforcement, omitted sectors, malformed
 records, and zero-cost empty capacity. Loaded-init execution is
 temporarily disabled in this chapter's QEMU tests; the separate
-integration test exercises actual SVC entry and LED operations.
+integration tests exercise actual SVC entry, LED operations,
+console output, and process suspension.
 Source-switching and incremental
 Make checks verify that init changes refresh the image and that
 each kernel includes only the selected boot source.

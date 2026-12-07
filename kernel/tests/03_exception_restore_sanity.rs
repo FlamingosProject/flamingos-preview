@@ -14,8 +14,8 @@ fn nested_system_call() {
     #[cfg(target_arch = "aarch64")]
     {
         assert_eq!(
-            flamingos_syscall::call::<0x1337>(0),
-            flamingos_syscall::NOT_IMPLEMENTED,
+            libmingo::test_call::<0x1337>(0, 0),
+            [libmingo::FAILURE, 3, 0],
         );
     }
 

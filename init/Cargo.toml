@@ -11,4 +11,4 @@ bsp_rpi4 = []
 qemu_test = []
 
 [dependencies]
-flamingos-syscall = { path = "../libraries/syscall" }
+libmingo = { path = "../libraries/libmingo" }

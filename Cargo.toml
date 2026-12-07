@@ -6,7 +6,7 @@ members = [
         "libraries/kernel-image",
         "libraries/boot-image",
         "libraries/program-image",
-        "libraries/syscall",
+        "libraries/libmingo",
         "kernel",
         "tools/kernel_test_runner",
         "xtask",

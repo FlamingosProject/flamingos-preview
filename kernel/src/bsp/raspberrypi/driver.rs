@@ -349,13 +349,11 @@ pub fn set_activity_led(on: bool) -> Result<(), &'static str> {
 #[cfg(feature = "test_build")]
 pub fn test_led_syscalls() {
     use aarch64_cpu::registers::{CurrentEL, DAIF};
-    use flamingos_syscall::{
-        self as syscall, INVALID_ARGUMENT, NO_DEVICE, NOT_IMPLEMENTED, SUCCESS,
-    };
+    use libmingo::{self as syscall, ErrorInfo, FAILURE};
     use tock_registers::interfaces::Readable;
 
     let saved_masks = DAIF.get();
-    assert_eq!(syscall::set_led(true), NO_DEVICE);
+    assert_eq!(syscall::set_led(true), Err(ErrorInfo::NoDevice));
     for (pin, active_low) in [(29_u8, true), (42_u8, false)] {
         let mut expected = [0xa5a5_a5a5_u32; 64];
         ACTIVITY_LED.lock(|led| {
@@ -366,7 +364,7 @@ pub fn test_led_syscalls() {
             })
         });
         for on in [true, false, true, false] {
-            assert_eq!(syscall::set_led(on), SUCCESS);
+            assert_eq!(syscall::set_led(on), Ok(()));
             let pin = usize::from(pin);
             let shift = (pin % 10) * 3;
             expected[pin / 10] = (expected[pin / 10] & !(7 << shift)) | (1 << shift);
@@ -379,18 +377,22 @@ pub fn test_led_syscalls() {
         }
         for (call, argument, status) in [
             (
-                syscall::call::<{ syscall::SYS_SET_LED }> as fn(u64) -> i64,
+                syscall::test_call::<{ syscall::SYS_SET_LED }> as fn(u64, u64) -> [u64; 3],
                 2,
-                INVALID_ARGUMENT,
+                ErrorInfo::InvalidArgument,
             ),
             (
-                syscall::call::<{ syscall::SYS_SET_LED }>,
+                syscall::test_call::<{ syscall::SYS_SET_LED }>,
                 u64::MAX,
-                INVALID_ARGUMENT,
+                ErrorInfo::InvalidArgument,
             ),
-            (syscall::call::<0>, 1, NOT_IMPLEMENTED),
-            (syscall::call::<{ u16::MAX }>, 1, NOT_IMPLEMENTED),
-            (syscall::call::<0x8001>, 1, NOT_IMPLEMENTED),
+            (syscall::test_call::<0>, 1, ErrorInfo::NotImplemented),
+            (
+                syscall::test_call::<{ u16::MAX }>,
+                1,
+                ErrorInfo::NotImplemented,
+            ),
+            (syscall::test_call::<0x8001>, 1, ErrorInfo::NotImplemented),
         ] {
             // Fresh sentinel values expose even writes of the same LED bit
             // used by the preceding successful calls.
@@ -399,7 +401,8 @@ pub fn test_led_syscalls() {
                 Some(ActivityLed::Test { registers, .. }) => *registers = expected,
                 _ => panic!("Missing syscall GPIO fixture"),
             });
-            assert_eq!(call(argument), status);
+            let [code, data] = status.registers();
+            assert_eq!(call(argument, 0), [FAILURE, code, data]);
             ACTIVITY_LED.lock(|led| match led {
                 Some(ActivityLed::Test { registers, .. }) => assert_eq!(*registers, expected),
                 _ => panic!("Missing syscall GPIO fixture"),

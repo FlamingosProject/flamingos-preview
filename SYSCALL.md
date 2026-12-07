@@ -1,5 +1,23 @@
 # Syscall implementation handoff
 
+## Chapter 27 syscall errors
+
+The active chapter introduces `libmingo` and a shared
+`ErrorInfo` enum. Fallible operations return status 0 or 1
+in x0, with success values or an error discriminant starting
+in x1 and error payloads in x2 onward. Delay remains infallible
+with its original x0 result. Console write uses SVC #3 with
+a string data address in x0 and byte length in x1, validates
+the process mappings, copies bytes, and checks UTF-8. The
+kernel prefixes each nonempty message with uptime, the
+process name and ID: `[    8.123456] init(1): `. Init
+supplies only the message and logs every successful LED
+transition, with one second between transitions. After boot diagnostics, kernel log records use
+`kernel: `, enabled at process handoff or idle fallback.
+See the current README for the full ABI. The following
+sections preserve earlier chapter history rather than the
+current ABI specification.
+
 ## Chapter 26 suspension
 
 Chapter 26 adds `SYS_DELAY = 2`, with a `u64` nanosecond

@@ -1,7 +1,9 @@
 #![no_std]
 #![no_main]
 
-/// Blink the activity LED forever through the kernel's scalar syscall ABI.
+const LED_HALF_PERIOD_NS: u64 = 1_000_000_000;
+
+/// Blink the activity LED forever through the kernel's syscall ABI.
 ///
 /// # Safety
 ///
@@ -18,14 +20,12 @@
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _start() -> ! {
     loop {
-        if flamingos_syscall::set_led(true) != flamingos_syscall::SUCCESS {
-            panic!("LED on syscall failed");
-        }
-        flamingos_syscall::delay(250_000_000);
-        if flamingos_syscall::set_led(false) != flamingos_syscall::SUCCESS {
-            panic!("LED off syscall failed");
-        }
-        flamingos_syscall::delay(250_000_000);
+        libmingo::set_led(true).unwrap();
+        libmingo::console_write("LED on\n").unwrap();
+        libmingo::delay(LED_HALF_PERIOD_NS);
+        libmingo::set_led(false).unwrap();
+        libmingo::console_write("LED off\n").unwrap();
+        libmingo::delay(LED_HALF_PERIOD_NS);
     }
 }
 

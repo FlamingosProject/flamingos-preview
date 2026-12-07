@@ -163,7 +163,10 @@ fn kernel_main() -> ! {
     }
 
     #[cfg(not(feature = "test_build"))]
-    cpu::wait_forever();
+    {
+        libkernel::print::enable_kernel_log_prefix();
+        cpu::wait_forever();
+    }
 }
 
 /// Prepare root-level `init.elf` without making media or a valid image mandatory.

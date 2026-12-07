@@ -72,6 +72,11 @@ impl ExceptionContext {
         }
     }
 
+    /// Set the status and payload registers for a fallible syscall.
+    pub(crate) fn set_fallible_result(&mut self, result: [u64; 3]) {
+        self.gpr[..3].copy_from_slice(&result);
+    }
+
     /// Set the raw x0 result restored on exception return.
     pub(crate) fn set_result(&mut self, result: u64) {
         self.gpr[0] = result;
@@ -137,11 +142,11 @@ unsafe extern "C" fn current_elx_synchronous(
     let e = unsafe { &*frame };
     if let Some(ESR_EL1::EC::Value::SVC64) = e.esr_el1.exception_class() {
         let number = e.esr_el1.svc_number();
-        let argument = e.gpr[0];
+        let arguments = [e.gpr[0], e.gpr[1]];
         // Safety: the live frame is owned by this exception and no borrow
         // is used after dispatch. Dispatch retains backing if it suspends.
         // Need: a blocking syscall may select the kernel idle frame.
-        return unsafe { crate::syscall::dispatch_frame(number, argument, frame) };
+        return unsafe { crate::syscall::dispatch_frame(number, arguments, frame) };
     }
 
     default_exception_handler(e);

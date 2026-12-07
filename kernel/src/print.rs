@@ -5,7 +5,12 @@
 //! Printing.
 
 use crate::console;
-use core::fmt;
+use core::{
+    fmt,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+static KERNEL_LOG_PREFIX: AtomicBool = AtomicBool::new(false);
 
 //--------------------------------------------------------------------------------------------------
 // Public Code
@@ -17,6 +22,30 @@ pub fn _print(args: fmt::Arguments) {
     use console::interface::Write;
 
     console::console().write_fmt(args).unwrap();
+}
+
+/// Identify kernel log messages after the boot diagnostics are complete.
+pub fn enable_kernel_log_prefix() {
+    KERNEL_LOG_PREFIX.store(true, Ordering::Relaxed);
+}
+
+/// Write a timestamped kernel log record, preserving the boot-time format.
+#[doc(hidden)]
+pub fn _log(level: char, args: fmt::Arguments<'_>) {
+    let timestamp = crate::time::time_manager().uptime();
+    let prefix = if KERNEL_LOG_PREFIX.load(Ordering::Relaxed) {
+        "kernel: "
+    } else {
+        ""
+    };
+    _print(format_args!(
+        "[{} {:>3}.{:06}] {}{}\n",
+        level,
+        timestamp.as_secs(),
+        timestamp.subsec_micros(),
+        prefix,
+        args,
+    ));
 }
 
 /// Prints without a newline.
@@ -40,75 +69,25 @@ macro_rules! println {
 /// Prints an info, with a newline.
 #[macro_export]
 macro_rules! info {
-    ($string:expr_2021) => ({
-        let timestamp = $crate::time::time_manager().uptime();
-
-        $crate::println!(
-            concat!("[  {:>3}.{:06}] ", $string),
-            timestamp.as_secs(),
-            timestamp.subsec_micros(),
-        );
-    });
-    ($format_string:expr_2021, $($arg:tt)*) => ({
-        let timestamp = $crate::time::time_manager().uptime();
-
-        $crate::println!(
-            concat!("[  {:>3}.{:06}] ", $format_string),
-            timestamp.as_secs(),
-            timestamp.subsec_micros(),
-            $($arg)*
-        );
-    })
+    ($($arg:tt)*) => {{
+        $crate::print::_log(' ', format_args!($($arg)*));
+    }};
 }
 
 /// Prints a warning, with a newline.
 #[macro_export]
 macro_rules! warn {
-    ($string:expr_2021) => ({
-        let timestamp = $crate::time::time_manager().uptime();
-
-        $crate::println!(
-            concat!("[W {:>3}.{:06}] ", $string),
-            timestamp.as_secs(),
-            timestamp.subsec_micros(),
-        );
-    });
-    ($format_string:expr_2021, $($arg:tt)*) => ({
-        let timestamp = $crate::time::time_manager().uptime();
-
-        $crate::println!(
-            concat!("[W {:>3}.{:06}] ", $format_string),
-            timestamp.as_secs(),
-            timestamp.subsec_micros(),
-            $($arg)*
-        );
-    })
+    ($($arg:tt)*) => {{
+        $crate::print::_log('W', format_args!($($arg)*));
+    }};
 }
 
 /// Debug print, with a newline.
 #[macro_export]
 macro_rules! debug {
-    ($string:expr_2021) => ({
+    ($($arg:tt)*) => {{
         if cfg!(feature = "debug_prints") {
-            let timestamp = $crate::time::time_manager().uptime();
-
-            $crate::println!(
-                concat!("[D {:>3}.{:06}] ", $string),
-                timestamp.as_secs(),
-                timestamp.subsec_micros(),
-            );
+            $crate::print::_log('D', format_args!($($arg)*));
         }
-    });
-    ($format_string:expr_2021, $($arg:tt)*) => ({
-        if cfg!(feature = "debug_prints") {
-            let timestamp = $crate::time::time_manager().uptime();
-
-            $crate::println!(
-                concat!("[D {:>3}.{:06}] ", $format_string),
-                timestamp.as_secs(),
-                timestamp.subsec_micros(),
-                $($arg)*
-            );
-        }
-    })
+    }};
 }

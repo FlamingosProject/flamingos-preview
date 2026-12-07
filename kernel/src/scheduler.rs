@@ -7,16 +7,19 @@
 use crate::{
     bsp, cpu,
     exception::{ExceptionContext, asynchronous},
-    process::ActiveProcess,
+    memory::Address,
+    process::{ADDRESS_END, ActiveProcess, MemoryAccess, ProcessIdentity},
     time::time_manager,
 };
-use alloc::{boxed::Box, vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 use core::{
     cell::UnsafeCell,
     mem::size_of,
     ptr::NonNull,
     sync::atomic::{AtomicBool, Ordering, compiler_fence},
 };
+use libmingo::ErrorInfo;
+use program_image::pages::PAGE_SIZE;
 
 const IDLE_STACK_WORDS: usize = 4096;
 
@@ -178,6 +181,67 @@ pub(crate) fn install(process: ActiveProcess) {
         assert!(table.is_none(), "A process is already installed");
         *table = Some(ProcessTable::new(process));
     });
+}
+
+/// Copy a nonempty message and the running process's kernel-owned identity.
+///
+/// No reference to the live stack or scheduler state escapes this call.
+///
+/// Validate every touched page against both the owned descriptors and the active
+/// hardware translation before reading. The single-core scheduler keeps the
+/// mapping owner alive and IRQs masked until the copy has finished.
+pub(crate) fn copy_user_message(
+    address: u64,
+    length: u64,
+) -> Result<(ProcessIdentity, Vec<u8>), ErrorInfo> {
+    let end = address
+        .checked_add(length)
+        .filter(|&end| end <= ADDRESS_END)
+        .ok_or(ErrorInfo::InvalidAddress(address))?;
+    SCHEDULER.with_table(|table| {
+        let process = table
+            .as_ref()
+            .and_then(|table| table.running.as_ref())
+            .ok_or(ErrorInfo::InvalidAddress(address))?;
+        let memory = process.process().memory();
+        let mut cursor = address;
+        while cursor < end {
+            let virtual_address = Address::new(cursor as usize);
+            let expected = memory
+                .translate(virtual_address)
+                .map_err(|_| ErrorInfo::InvalidAddress(cursor))?;
+            let actual = process
+                .translate_hardware(virtual_address, MemoryAccess::Read)
+                .map_err(|_| ErrorInfo::InvalidAddress(cursor))?;
+            if actual != expected {
+                return Err(ErrorInfo::InvalidAddress(cursor));
+            }
+            cursor = (cursor / PAGE_SIZE as u64 + 1) * PAGE_SIZE as u64;
+        }
+
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(length as usize)
+            .map_err(|_| ErrorInfo::OutOfMemory)?;
+        for cursor in address..end {
+            let byte: u32;
+            // Safety: every touched page is readable, backed by the retained
+            // process, and still mapped. IRQs are masked and no other core
+            // executes; the address is in the lower process range.
+            // Need: load machine bytes without creating Rust references to
+            // process memory (which can include the live stack).
+            unsafe {
+                core::arch::asm!(
+                    "ldrb {byte:w}, [{address}]",
+                    byte = out(reg) byte,
+                    address = in(reg) cursor,
+                    options(readonly, nostack, preserves_flags),
+                );
+            }
+            bytes.push(byte as u8);
+        }
+        Ok((process.process().identity(), bytes))
+    })
 }
 
 /// Park a live SVC frame and select the idle stack for exception return.

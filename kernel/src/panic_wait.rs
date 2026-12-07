@@ -6,7 +6,7 @@
 
 #[cfg(not(feature = "test_build"))]
 use crate::cpu;
-use crate::{exception, println};
+use crate::{exception, print};
 use core::panic::PanicInfo;
 
 //--------------------------------------------------------------------------------------------------
@@ -63,22 +63,22 @@ fn panic(info: &PanicInfo) -> ! {
     // Protect against panic infinite loops if any of the following code panics itself.
     panic_prevent_reenter();
 
-    let timestamp = crate::time::time_manager().uptime();
     let (location, line, column) = match info.location() {
         Some(loc) => (loc.file(), loc.line(), loc.column()),
         _ => ("???", 0, 0),
     };
 
-    println!(
-        "[  {:>3}.{:06}] Kernel panic!\n\n\
-        Panic location:\n      File '{}', line {}, column {}\n\n\
-        {}",
-        timestamp.as_secs(),
-        timestamp.subsec_micros(),
-        location,
-        line,
-        column,
-        info.message(),
+    print::_log(
+        ' ',
+        format_args!(
+            "Kernel panic!\n\n\
+            Panic location:\n      File '{}', line {}, column {}\n\n\
+            {}",
+            location,
+            line,
+            column,
+            info.message(),
+        ),
     );
 
     #[cfg(not(feature = "chainloader"))]

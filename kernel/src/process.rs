@@ -171,12 +171,22 @@ impl ProcessMemory {
     }
 }
 
+/// Kernel-owned process identity, retained across suspension and wakeup.
+#[derive(Clone, Copy)]
+pub(crate) struct ProcessIdentity {
+    /// Process name assigned by the kernel.
+    pub(crate) name: &'static str,
+    /// Process ID assigned by the kernel.
+    pub(crate) id: u64,
+}
+
 /// A prepared process owning its memory, stack, and initial register state.
 ///
 /// [`Process::activate`] enables mappings without transferring execution.
 /// [`ActiveProcess::run`] performs the separately reviewed, nonreturning launch.
 /// Ownership keeps the context and all backing together through both phases.
 pub struct Process {
+    identity: ProcessIdentity,
     memory: ProcessMemory,
     context: InitialContext,
 }
@@ -191,7 +201,19 @@ impl Process {
     pub fn prepare(image: ProgramImage) -> Result<Self, PrepareProcessError> {
         let memory = ProcessMemory::prepare(image)?;
         let context = InitialContext::new(memory.entry(), memory.stack_top());
-        Ok(Self { memory, context })
+        Ok(Self {
+            identity: ProcessIdentity {
+                name: "init",
+                id: 1,
+            },
+            memory,
+            context,
+        })
+    }
+
+    /// Return the kernel-assigned name and process ID.
+    pub(crate) fn identity(&self) -> ProcessIdentity {
+        self.identity
     }
 
     /// Prepared memory and uninstalled translation descriptors.
@@ -290,6 +312,7 @@ impl ActiveProcess {
         // ERET consumes this copy before any process state transitions occur.
         let context = self.process.context.clone();
         crate::scheduler::install(self);
+        crate::print::enable_kernel_log_prefix();
         // Safety: caller guarantees the trusted entry/ABI, and the retained owner
         // prevents teardown. The context's backed stack and code are now ready.
         // Need: restore the prepared state and leave the kernel stack via ERET.
@@ -364,6 +387,9 @@ pub unsafe fn test_run_process(entry: fn() -> !) -> ! {
             .extend_from_slice(&(base | (((target >> shift) as u32 & 0xffff) << 5)).to_le_bytes());
     }
     instructions.extend_from_slice(&0xd61f_0200_u32.to_le_bytes());
+    // A UTF-8 character and newline span the two read-only fixture pages.
+    instructions.resize(PAGE_SIZE - 1, 0);
+    instructions.extend_from_slice("é\n".as_bytes());
     let image = ProgramImage {
         entry: 0x21_0000,
         segments: vec![LoadSegment {
