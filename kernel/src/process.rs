@@ -15,7 +15,6 @@ pub use arch_process::InitialContext;
 use crate::memory::{Address, Physical, Virtual, mmu};
 use alloc::rc::Rc;
 use core::marker::PhantomData;
-use core::mem::ManuallyDrop;
 use program_image::{
     ProgramImage,
     pages::{PAGE_SIZE, PrepareError, PreparedImage, StackPages},
@@ -264,9 +263,10 @@ impl ActiveProcess {
 
     /// Synchronize copied code and enter trusted `init`, retaining all backing.
     ///
-    /// The old kernel stack and the consumed guard are intentionally retained:
-    /// this first process has no exit, scheduler, or reclamation path. The entry
-    /// starts at EL1h with zeroed general registers and uses the syscall ABI
+    /// The scheduler retains the consumed guard through running and blocked
+    /// states. The old kernel stack remains allocated; there is no exit or
+    /// reclamation path. The entry starts at EL1h with zeroed general registers
+    /// and uses the syscall ABI
     /// for LED requests. No hardware addresses or callbacks are passed.
     ///
     /// # Safety
@@ -286,11 +286,14 @@ impl ActiveProcess {
         unsafe {
             arch_process::synchronize_code(&self.process.memory.image);
         }
-        let retained = ManuallyDrop::new(self);
+        // Keep launch metadata separate from the scheduler's movable owner.
+        // ERET consumes this copy before any process state transitions occur.
+        let context = self.process.context.clone();
+        crate::scheduler::install(self);
         // Safety: caller guarantees the trusted entry/ABI, and the retained owner
         // prevents teardown. The context's backed stack and code are now ready.
         // Need: restore the prepared state and leave the kernel stack via ERET.
-        unsafe { arch_process::enter(&retained.process.context) }
+        unsafe { arch_process::enter(&context) }
     }
 
     #[cfg(feature = "test_build")]
@@ -326,6 +329,62 @@ impl Drop for ActiveProcess {
             arch_process::deactivate(&self.previous);
         }
     }
+}
+
+/// Enter a trusted integration fixture through copied low-address instructions.
+///
+/// The fixture gets the real private image/stack mappings and scheduler owner.
+/// Its tiny image loads the linked test entry into x16 and branches to it;
+/// no callback argument or legacy loaded-init completion ABI is installed.
+///
+/// # Safety
+///
+/// `entry` must be trusted, nonreturning EL1h test code. The caller must be on
+/// the boot core's high stack after normal memory, timer, and IRQ driver init.
+/// Other cores must remain parked, and no process may already be active.
+///
+/// # Need
+///
+/// Running a privileged fixture on a different mapped stack crosses the same
+/// architectural execution boundary as launching init.
+#[cfg(feature = "test_build")]
+pub unsafe fn test_run_process(entry: fn() -> !) -> ! {
+    use alloc::vec;
+    use program_image::{LoadSegment, Permissions};
+
+    let target = entry as *const () as u64;
+    let mut instructions = vec![];
+    for (base, shift) in [
+        (0xd280_0010_u32, 0),
+        (0xf2a0_0010, 16),
+        (0xf2c0_0010, 32),
+        (0xf2e0_0010, 48),
+    ] {
+        instructions
+            .extend_from_slice(&(base | (((target >> shift) as u32 & 0xffff) << 5)).to_le_bytes());
+    }
+    instructions.extend_from_slice(&0xd61f_0200_u32.to_le_bytes());
+    let image = ProgramImage {
+        entry: 0x21_0000,
+        segments: vec![LoadSegment {
+            virtual_address: 0x21_0000,
+            alignment: PAGE_SIZE as u64,
+            permissions: Permissions {
+                read: true,
+                write: false,
+                execute: true,
+            },
+            data: instructions,
+        }],
+    };
+    let active = Process::prepare(image)
+        .expect("Test process preparation")
+        .activate()
+        .expect("Test process activation");
+    // Safety: the caller trusts the fixture, its low stub reaches the supplied
+    // nonreturning entry, and ownership keeps every mapping and stack alive.
+    // Need: execute the fixture using the normal scheduled process launch.
+    unsafe { active.run() }
 }
 
 /// Verify image/stack mappings and the initial register state in the QEMU boot test.

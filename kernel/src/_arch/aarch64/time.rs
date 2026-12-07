@@ -40,7 +40,7 @@ struct GenericTimerCounterValue(u64);
 // Private Code
 //--------------------------------------------------------------------------------------------------
 
-fn arch_timer_counter_frequency() -> NonZeroU32 {
+pub fn counter_frequency() -> NonZeroU32 {
     // Reading this processor register should always be safe.
     // It is fine if the compiler caches this result, as it
     // should never change.
@@ -66,7 +66,7 @@ impl From<GenericTimerCounterValue> for Duration {
             return Duration::ZERO;
         }
 
-        let frequency: NonZeroU64 = arch_timer_counter_frequency().into();
+        let frequency: NonZeroU64 = counter_frequency().into();
 
         // Div<NonZeroU64> implementation for u64 cannot panic.
         let secs = counter_value.0.div(frequency);
@@ -78,8 +78,7 @@ impl From<GenericTimerCounterValue> for Duration {
         // The subsequent division ensures the result fits into u32, since the max result is smaller
         // than NANOSEC_PER_SEC. Therefore, just cast it to u32 using `as`.
         let sub_second_counter_value = counter_value.0 % frequency;
-        let nanos = unsafe { sub_second_counter_value.unchecked_mul(u64::from(NANOSEC_PER_SEC)) }
-            .div(frequency) as u32;
+        let nanos = (sub_second_counter_value * u64::from(NANOSEC_PER_SEC)).div(frequency) as u32;
 
         Duration::new(secs, nanos)
     }
@@ -101,13 +100,12 @@ impl TryFrom<Duration> for GenericTimerCounterValue {
             return Err("Conversion error. Duration too big");
         }
 
-        let frequency: u128 = u32::from(arch_timer_counter_frequency()) as u128;
+        let frequency: u128 = u32::from(counter_frequency()) as u128;
         let duration: u128 = duration.as_nanos();
 
         // This is safe, because frequency can never be greater than u32::MAX, and
         // (Duration::MAX.as_nanos() * u32::MAX) < u128::MAX.
-        let counter_value =
-            unsafe { duration.unchecked_mul(frequency) }.div(NonZeroU128::from(NANOSEC_PER_SEC));
+        let counter_value = (duration * frequency).div(NonZeroU128::from(NANOSEC_PER_SEC));
 
         // Since we checked above that we are <= max_duration(), just cast to u64.
         Ok(GenericTimerCounterValue(counter_value as u64))
@@ -126,6 +124,14 @@ fn read_cntpct() -> GenericTimerCounterValue {
 //--------------------------------------------------------------------------------------------------
 // Public Code
 //--------------------------------------------------------------------------------------------------
+
+/// Maximum interval supported by the timer compare's signed tick difference.
+pub const MAX_TIMER_TICKS: u64 = i64::MAX as u64;
+
+/// Read the physical counter.
+pub fn counter() -> u64 {
+    read_cntpct().0
+}
 
 /// The timer's resolution.
 pub fn resolution() -> Duration {
@@ -163,18 +169,19 @@ pub const fn timeout_irq() -> exception::asynchronous::IRQNumber {
     bsp::exception::asynchronous::irq_map::ARM_NS_PHYSICAL_TIMER
 }
 
-/// Program a timer IRQ to be fired after `delay` has passed.
-pub fn set_timeout_irq(due_time: Duration) {
-    let counter_value_target: GenericTimerCounterValue = match due_time.try_into() {
-        Err(msg) => {
-            warn!("set_timeout: {}. Skipping", msg);
-            return;
-        }
-        Ok(val) => val,
-    };
+/// Convert an absolute callback deadline to its earliest eligible tick.
+pub fn timeout_due_counter(due_time: Duration) -> Option<u64> {
+    let frequency = u64::from(counter_frequency().get());
+    let seconds = due_time.as_secs().checked_mul(frequency)?;
+    // The subsecond portion is bounded by 1e9, so its product fits.
+    let fractional_ticks =
+        (u64::from(due_time.subsec_nanos()) * frequency).div_ceil(NANOSEC_PER_SEC.get());
+    seconds.checked_add(fractional_ticks)
+}
 
-    // Set the compare value register.
-    CNTP_CVAL_EL0.set(counter_value_target.0);
+/// Program a timer IRQ for an absolute physical counter value.
+pub fn set_timeout_irq(counter_value_target: u64) {
+    CNTP_CVAL_EL0.set(counter_value_target);
 
     // Kick off the timer.
     CNTP_CTL_EL0.modify(CNTP_CTL_EL0::ENABLE::SET + CNTP_CTL_EL0::IMASK::CLEAR);
@@ -184,4 +191,11 @@ pub fn set_timeout_irq(due_time: Duration) {
 pub fn conclude_timeout_irq() {
     // Disable counting. De-asserts the IRQ.
     CNTP_CTL_EL0.modify(CNTP_CTL_EL0::ENABLE::CLEAR);
+}
+
+/// Read the currently armed compare value in a test build.
+#[cfg(feature = "test_build")]
+pub fn test_armed_counter() -> Option<u64> {
+    (CNTP_CTL_EL0.is_set(CNTP_CTL_EL0::ENABLE) && !CNTP_CTL_EL0.is_set(CNTP_CTL_EL0::IMASK))
+        .then(|| CNTP_CVAL_EL0.get())
 }

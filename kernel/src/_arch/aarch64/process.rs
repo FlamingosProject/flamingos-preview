@@ -22,7 +22,7 @@ use tock_registers::{
 ///
 /// This is owned metadata, not a live exception frame. The entry routine uses
 /// its explicit C layout to restore registers before the nonreturning ERET.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 #[repr(C, align(16))]
 pub struct InitialContext {
     registers: [u64; 31],

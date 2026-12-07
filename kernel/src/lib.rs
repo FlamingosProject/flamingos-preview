@@ -142,6 +142,7 @@ pub mod memory;
 pub mod print;
 pub mod process;
 pub use program_image as program;
+mod scheduler;
 pub mod state;
 pub mod storage;
 pub mod symbols;

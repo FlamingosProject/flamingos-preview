@@ -1,5 +1,21 @@
 # Syscall implementation handoff
 
+## Chapter 26 suspension
+
+Chapter 26 adds `SYS_DELAY = 2`, with a `u64` nanosecond
+request and a `u64` result containing excess elapsed time.
+Init uses `delay(250_000_000)` between LED transitions.
+The scheduler retains the active process while a saved SVC
+frame is blocked, and idles on a separate IRQ-enabled stack.
+Timer expiry selects the process at IRQ return, after driver
+locks and interrupt-controller completion have finished.
+
+Timer chunks use the bounded `u64` multiplication and
+`div_ceil()` conversion agreed with the user. No rounded
+integer tick duration is used for scheduling or measurement.
+See the Chapter 26 README for the contract and test fixture.
+The remaining handoff records the earlier Chapter 25 snapshot.
+
 ## Chapter 25 integration
 
 This work is integrated on `25-syscall`, based on the rewritten

@@ -1,7 +1,7 @@
 [package]
 name = "mingo"
 version = "1.0.0"
-description = "EL1 LED syscalls — Chapter 25"
+description = "Process suspension — Chapter 26"
 keywords = ["syscall", "process"]
 authors = ["Andre Richter <andre.o.richter@gmail.com>"]
 edition = "2024"
@@ -69,6 +69,10 @@ harness = false
 
 [[test]]
 name = "05_kernel_symbols_sanity"
+harness = false
+
+[[test]]
+name = "06_process_suspension"
 harness = false
 
 # Disable unit tests for the kernel binary.

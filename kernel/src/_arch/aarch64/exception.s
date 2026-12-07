@@ -45,6 +45,11 @@ __vector_\handler:
 	// Call `\handler`.
 	bl	\handler
 
+	// Safety: returning handlers select a complete, owned, aligned frame.
+	// All Rust frames and driver locks have unwound before SP changes.
+	// Need: a blocking syscall or wakeup may resume a different stack.
+	mov	sp, x0
+
 	// After returning from exception handling code, replay the saved context and return via
 	// `eret`.
 	b	__exception_restore_context

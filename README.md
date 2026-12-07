@@ -1,12 +1,13 @@
-# Tutorial 25 - EL1 LED syscalls
+# Tutorial 26 - Process suspension
 
-This chapter builds on Chapter 24's process entry and moves ACT
-LED control behind a shared scalar syscall ABI. Init issues
-`svc #1`; the kernel validates the argument and owns GPIO access.
-Both still run at EL1h with the existing mappings accessible.
-EL0 isolation and scheduling remain future work. The inherited
-process setup is described in the four steps below, followed by
-the syscall behavior and validation limits.
+This chapter adds `delay(nanoseconds: u64) -> u64` to Chapter
+25's scalar syscall ABI. Init blocks in a process table while
+the kernel idles on a separate stack. The architectural timer
+wakes it, and exception return resumes execution after SVC.
+The result reports excess whole nanoseconds beyond the request.
+Both kernel and init still run at EL1h. Scheduling is cooperative
+on the boot core; EL0 isolation and preemption remain deferred.
+The inherited process setup is described in the four steps below.
 
 ## Step 1: process memory
 
@@ -133,11 +134,12 @@ the lower instruction alias with IC IVAU, then issues DSB/ISB.
 Cache-line sizes come from CTR_EL0. The final assembly restores
 the prepared SP, PC, status, and general registers, then uses ERET
 to enter EL1h. Asynchronous exceptions remain masked, so the
-first process runs without timer preemption or UART IRQ handling.
+first process runs without timer preemption. Blocking switches
+to kernel idle with IRQs enabled, allowing timer and UART IRQs.
 
-The active owner is retained with `ManuallyDrop`; the kernel
-stack, translation tables, and process backing are intentionally
-kept alive. There is no process exit or reclamation path yet.
+The scheduler owns the active guard in running, blocked, and
+ready states. The boot stack, translation tables, and process
+backing stay alive. There is no exit or reclamation path yet.
 The launch API is unsafe because trusted privileged ELF code can
 access kernel memory and hardware. Safety/Need documentation
 covers the transfer, cache maintenance, and MMIO boundaries.
@@ -150,7 +152,7 @@ IRQs masked on the sole active core. The helper is available
 without enabling `boot_trace`; init no longer includes it.
 
 The scalar syscall ABI encodes its number in SVC's 16-bit immediate,
-with one argument in x0 and a signed status returned in x0. Other
+with one argument in x0 and an operation-specific result in x0. Other
 general registers and saved processor status are restored by the
 existing exception return path. `SYS_SET_LED` is number 1 and
 accepts exactly 0 (off) or 1 (on). Results are 0 on success, -22
@@ -183,9 +185,8 @@ family assumes Zero 2 W wiring, not Pi 3's virtual ACT GPIO.
 Before loading the ELF, the kernel drives ACT on, off, then on
 for one second each, logging `Kernel debug ACT`. The final on
 state remains until init takes over. Init makes one LED syscall
-for each transition and polls the generic physical counter for
-approximately 250 ms on and 250 ms off.
-The delay busy-waits rather than using timer interrupts.
+for each transition and blocks through `delay(250_000_000)` for
+250 ms on and 250 ms off.
 Firmware board identity selects the verified wiring:
 
 | Board | Activity LED | LED on |
@@ -238,6 +239,61 @@ inspection/testing is still pending on that board.
 The legacy `cargo xtask test-init rpi3` image preparation command
 is retained, but test builds no longer invoke it or consume its
 image. It does not run the disabled execution fixture.
+
+## Step 5: block and resume through delay
+
+The shared `delay(nanoseconds: u64) -> u64` wrapper issues
+`svc #2`. It returns excess elapsed whole nanoseconds beyond
+the requested duration. Zero returns zero immediately. Positive
+requests never return before the requested time has elapsed.
+Measurement begins in the syscall handler and ends just before
+restoration; final exception-return overhead is not included.
+
+The boot-core scheduler owns one active process. Its running,
+blocked, and ready slots retain the mapping guard throughout.
+Blocking stores a raw token for the saved 272-byte SVC frame on
+the backed process stack. No Rust reference or lock survives
+the switch. Exception return selects a fresh frame on a separate
+64 KiB kernel idle stack and enables IRQs there. Idle uses WFI.
+
+The existing physical timer handles both ordinary callbacks and
+the process deadline, always arming the earliest. A timer IRQ
+marks an expired process interval. After all IRQ handlers and
+interrupt-controller completion return, the scheduler measures
+elapsed time. An incomplete delay is rearmed; a complete delay
+moves to ready, writes excess time into saved x0, and restores
+the process frame. Other registers, flags, stack, IRQ masks,
+and TTBR0 remain unchanged. Init remains IRQ-masked while it
+runs, so this is cooperative blocking rather than preemption.
+
+Timer conversion uses bounded `u64` arithmetic, with frequency
+in Hz and remaining duration in nanoseconds:
+
+```rust
+let chunk_ns = remaining_ns.min(u64::MAX / frequency);
+let ticks = (chunk_ns * frequency)
+    .div_ceil(1_000_000_000)
+    .min(max_timer_ticks);
+```
+
+Elapsed time is subtracted after each interval, carrying
+fractional nanoseconds between counter samples. Large requests
+need no overflowing absolute nanosecond deadline. The timer
+also rearms future deadlines after early or stale interrupts.
+
+Chapter 19's boot-time timer logging demos are removed here.
+Normal boot no longer registers the two one-shot messages or
+the once-per-second logging callback. Timer callbacks remain
+available and are exercised by the suspension integration test.
+
+The `06_process_suspension` QEMU integration kernel enters
+copied low-address instructions on a private process stack.
+It checks real SVC block/idle/wake/resume, x1-x30, NZCV, DAIF,
+TTBR0, stack contents, zero and tiny requests, forced multiple
+timer intervals, and excess reporting. It verifies callback
+execution on the high idle stack, callbacks adding callbacks,
+and rearming after a simulated early timer IRQ. This fixture
+does not restore the disabled legacy init callback ABI.
 
 ## Embedded development filesystem
 
@@ -526,9 +582,10 @@ each kernel includes only the selected boot source.
 QEMU tests exclude the boot SD-card path because QEMU lacks
 the VideoCore mailbox service used by card initialization.
 
-The first process now runs without scheduling, exit, or privilege
-isolation. Preemption, scheduling, and system calls remain future
-chapters. The SD-card limitations described in Chapter 22 remain.
+The first process now blocks and resumes cooperatively through
+syscalls. Process exit, multiple runnable address spaces,
+preemption, and privilege isolation remain future chapters.
+The SD-card limitations described in Chapter 22 remain.
 
 ## Kernel documentation
 

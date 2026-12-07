@@ -33,8 +33,8 @@ struct SpsrEL1(InMemoryRegister<u64, SPSR_EL1::Register>);
 struct EsrEL1(InMemoryRegister<u64, ESR_EL1::Register>);
 
 /// The exception context as it is stored on the stack on exception entry.
-#[repr(C)]
-struct ExceptionContext {
+#[repr(C, align(16))]
+pub(crate) struct ExceptionContext {
     /// General Purpose Registers.
     gpr: [u64; 30],
 
@@ -49,6 +49,33 @@ struct ExceptionContext {
 
     /// Exception syndrome register.
     esr_el1: EsrEL1,
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<ExceptionContext>() == 272);
+    assert!(core::mem::align_of::<ExceptionContext>() == 16);
+    assert!(core::mem::offset_of!(ExceptionContext, lr) == 240);
+    assert!(core::mem::offset_of!(ExceptionContext, elr_el1) == 248);
+    assert!(core::mem::offset_of!(ExceptionContext, spsr_el1) == 256);
+    assert!(core::mem::offset_of!(ExceptionContext, esr_el1) == 264);
+};
+
+impl ExceptionContext {
+    /// Build an idle return frame: EL1h, IRQ enabled, other events masked.
+    pub(crate) fn idle(entry: u64) -> Self {
+        Self {
+            gpr: [0; 30],
+            lr: 0,
+            elr_el1: entry,
+            spsr_el1: SpsrEL1(InMemoryRegister::new(0x345)),
+            esr_el1: EsrEL1(InMemoryRegister::new(0)),
+        }
+    }
+
+    /// Set the raw x0 result restored on exception return.
+    pub(crate) fn set_result(&mut self, result: u64) {
+        self.gpr[0] = result;
+    }
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -87,20 +114,61 @@ extern "C" fn current_el0_serror(_e: &mut ExceptionContext) {
 // Current, ELx
 //------------------------------------------------------------------------------
 
+/// Dispatch SVC and select the frame restored after this handler returns.
+///
+/// # Safety
+///
+/// `frame` must be the exclusive, aligned live frame saved by the vector.
+/// Its stack must remain backed until the frame is eventually restored.
+///
+/// # Need
+///
+/// A raw frame token can be parked without retaining a Rust borrow across
+/// a stack switch. The assembly caller restores the selected stack.
+// Safety: this unique symbol is called only by the exception vector.
+// Need: the vector references the handler by its unmangled name.
 #[unsafe(no_mangle)]
-extern "C" fn current_elx_synchronous(e: &mut ExceptionContext) {
+unsafe extern "C" fn current_elx_synchronous(
+    frame: *mut ExceptionContext,
+) -> *mut ExceptionContext {
+    // Safety: the vector supplied a valid exclusive frame; this borrow ends
+    // before dispatch can park it or select a different stack.
+    // Need: inspect registers written by the assembly entry sequence.
+    let e = unsafe { &*frame };
     if let Some(ESR_EL1::EC::Value::SVC64) = e.esr_el1.exception_class() {
-        e.gpr[0] = crate::syscall::dispatch(e.esr_el1.svc_number(), e.gpr[0]) as u64;
-        return;
+        let number = e.esr_el1.svc_number();
+        let argument = e.gpr[0];
+        // Safety: the live frame is owned by this exception and no borrow
+        // is used after dispatch. Dispatch retains backing if it suspends.
+        // Need: a blocking syscall may select the kernel idle frame.
+        return unsafe { crate::syscall::dispatch_frame(number, argument, frame) };
     }
 
     default_exception_handler(e);
+    unreachable!()
 }
 
+/// Service every pending interrupt before selecting an exception return frame.
+///
+/// # Safety
+///
+/// `frame` must be the exclusive live frame saved by this core's IRQ vector.
+///
+/// # Need
+///
+/// Selecting a suspended process frame changes SP after Rust returns.
+// Safety: this unique symbol is called only by the exception vector.
+// Need: the vector references the handler by its unmangled name.
 #[unsafe(no_mangle)]
-extern "C" fn current_elx_irq(_e: &mut ExceptionContext) {
+unsafe extern "C" fn current_elx_irq(frame: *mut ExceptionContext) -> *mut ExceptionContext {
+    // Safety: the vector masked IRQs and this token stays in this handler.
+    // Need: the IRQ manager requires proof of architectural IRQ entry.
     let token = unsafe { &exception::asynchronous::IRQContext::new() };
     exception::asynchronous::irq_manager().handle_pending_irqs(token);
+    // Safety: all driver locks and interrupt-controller completion have
+    // finished; the scheduler owns every frame it may return instead.
+    // Need: resume a process only at the final IRQ return boundary.
+    unsafe { crate::scheduler::on_irq_return(frame) }
 }
 
 #[unsafe(no_mangle)]
