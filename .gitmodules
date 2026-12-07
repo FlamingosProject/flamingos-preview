@@ -98,3 +98,7 @@
 	path = 25-syscall
 	url = https://github.com/FlamingosProject/flamingos-preview.git
 	branch = 25-syscall
+[submodule "26-suspension"]
+	path = 26-suspension
+	url = https://github.com/FlamingosProject/flamingos-preview.git
+	branch = 26-suspension

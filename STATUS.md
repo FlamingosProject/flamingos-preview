@@ -1,6 +1,6 @@
 # Flamingos project status
 
-Updated 2026-11-23. This is the project-wide handoff, maintained
+Updated 2026-12-07. This is the project-wide handoff, maintained
 in the top-level display tree on `main`. Update it when the
 active chapter, validation evidence, or next task changes. Do not
 copy it into each chapter branch: chapter READMEs document their
@@ -10,21 +10,23 @@ snapshots.
 
 - The root is the `main` display worktree. Numbered directories
   are detached submodules pinned to chapter branches.
-- Develop in `work/`, now on `25-syscall` at `3c144a02`.
-  The display tree includes its matching detached submodule.
-  Tracked chapter files are clean; `ELF-RESEARCH.md` remains an
-  untracked research note and was left untouched.
+- Develop in `work/`, now on `26-suspension` at `d31cdc54`,
+  based on Chapter 25's `3c144a02`. The display tree includes
+  the matching detached Chapter 26 submodule. Tracked chapter
+  files are clean; Chapter 26 and its display update are local
+  and unpushed.
+  `ELF-RESEARCH.md` remains an untracked research note and
+  was left untouched.
 - Chapters 01–14 and their pins are unchanged. Chapters 15–24
   were rewritten together for ELF boot and runtime symbols.
   Chapters 15–21 still have one commit per chapter; Chapters
   22–24 retain their separate development commits.
 - The user confirmed the new ELF UART boot path on hardware.
   Physical OpenOCD/GDB acceptance remains unverified.
-- The user published the ELF backport: the recorded origin
-  refs matched `main` and Chapters 01–24 before this merge.
-  Chapter 25 and its display update are local and unpushed;
-  earlier chapter branches were not changed. Chapter 25 is set
-  to track `origin/25-syscall` once that remote branch exists.
+- Chapter 25 matches its recorded origin ref. Local `main`
+  includes the new Chapter 26 display entry and handoff.
+  Chapter 26 is configured to track `origin/26-suspension`
+  when published; that remote branch does not yet exist.
 - Previous tips, including `main`, are preserved under
   `archive/2026-11-23-pre-elf-backport/*`. The tested source
   snapshot is retained as `24-elf-source` under that prefix.
@@ -32,6 +34,54 @@ snapshots.
   `.git/elf-backport/`; see `HISTORY-MAP.md`.
 - Stash `06bc7024` remains an already-applied recovery copy;
   do not apply it again.
+
+## Chapter 26 process suspension
+
+Implemented `delay(nanoseconds: u64) -> u64` as `svc #2`.
+The result is excess whole nanoseconds beyond the requested
+duration. Zero returns zero immediately; positive delays check
+actual elapsed time before resuming and cannot return early.
+Init now blocks for 250 ms between LED transitions.
+The obsolete Chapter 19 boot-time timer logging callbacks
+(`Once 2`, `Once 5`, and `Periodic 1 sec`) were removed from
+Chapter 26; timer callback support remains available.
+
+The boot-core scheduler retains the active mapping owner in
+running, blocked, and ready slots. Blocking parks the saved SVC
+frame on the process stack and selects a separate 64 KiB high
+idle stack with IRQs enabled. Timer expiry marks the process;
+selection and restoration happen after IRQ dispatch and
+interrupt-controller completion. Process registers, flags,
+stack, masks, and TTBR0 are retained. Init stays at EL1h and
+IRQ-masked while running; scheduling remains cooperative.
+The user approved the scoped unsafe implementation boundaries,
+which have Safety/Need documentation.
+
+Timer chunks use bounded `u64` multiplication and `div_ceil`,
+without rounding the tick duration. Elapsed time is subtracted
+across chunks with fractional carry. Ordinary callbacks and
+process timeouts share the timer, and early/stale IRQs rearm
+pending deadlines. No new syscall errors or duration limits
+were introduced.
+
+Passed the full Pi 3 QEMU boot and six integration kernels,
+including the new real process suspension fixture. It checks
+register/flag/stack restoration, zero and tiny requests, excess
+reporting, forced multiple intervals, idle-stack callbacks,
+callbacks enqueueing callbacks, and early-IRQ rearming. The
+disabled legacy init callback fixture remains disabled.
+
+Host tests, three standalone timer arithmetic tests, both BSP
+builds and Clippy, and init Clippy passed. Additional test-kernel
+Clippy passed with the existing LED test enum's large-variant
+lint allowed. Evidence is in `work/target/chapter26-*.log`;
+review notes are alongside those logs. Fresh default Pi 3
+`work/kernel.elf` and `work/kernel8.img` include the new init.
+Pi 4 artifacts are in `work/target/chapter26-rpi4/`.
+Hardware verification of suspension remains pending.
+After removing the timer demos, the Pi 3 QEMU boot check and
+normal build passed again. The final Pi 3 and Pi 4 images were
+rebuilt from the committed chapter revision.
 
 ## Chapter 25 syscall merge
 
